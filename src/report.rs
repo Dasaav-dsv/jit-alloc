@@ -3,8 +3,8 @@
 use core::fmt;
 
 use crate::{
-    AlignedOffset, AlignedSize, JitAlloc, LargeShard, NodeIndex, Shard, ShardIndex, SizeType,
-    node::Node, num::Unsigned,
+    AlignedOffset, JitAlloc, LargeShard, NodeIndex, Shard, ShardIndex, SizeType,
+    freelist::PackedNode, node::Node, num::Unsigned,
 };
 
 /// A memory usage report.
@@ -47,8 +47,8 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
         overhead_used += self.large_shards_by_rx.len() * size_of::<(usize, LargeShard)>();
         overhead += self.large_shards_by_rx.capacity() * size_of::<(usize, LargeShard)>();
 
-        overhead_used += self.nodes.freelist.nodes.len() * size_of::<(AlignedSize<S>, NodeIndex)>();
-        overhead += self.nodes.freelist.nodes.capacity() * size_of::<(AlignedSize<S>, NodeIndex)>();
+        overhead_used += self.nodes.freelist.nodes.len() * size_of::<PackedNode<S>>();
+        overhead += self.nodes.freelist.nodes.capacity() * size_of::<PackedNode<S>>();
 
         overhead_used += self.nodes.shards.len() * size_of::<Shard<S>>();
         overhead += self.nodes.shards.capacity() * size_of::<Shard<S>>();

@@ -6,8 +6,15 @@ type Node<S> = (AlignedSize<S>, NodeIndex);
 
 #[derive(Default, Debug)]
 pub struct Freelist<S: SizeType> {
-    pub(super) nodes: Vec<(AlignedSize<S>, NodeIndex)>,
+    pub nodes: Vec<PackedNode<S>>,
 }
+
+#[derive(Clone, Copy, Debug)]
+pub struct PackedNode<S: SizeType>(AlignedSize<S>, PackedIndex);
+
+#[derive(Clone, Copy, Debug)]
+#[repr(packed)]
+struct PackedIndex(NodeIndex);
 
 impl<S: SizeType> Freelist<S> {
     pub const fn new() -> Self {
@@ -15,29 +22,37 @@ impl<S: SizeType> Freelist<S> {
     }
 
     pub fn try_insert(&mut self, node: Node<S>) -> Result<(), Node<S>> {
-        let index = self.nodes.binary_search_by_key(&node.0, |(size, _)| *size);
+        let index = self
+            .nodes
+            .binary_search_by_key(&node.0, |PackedNode(size, _)| *size);
 
         match index {
-            Ok(index) => Err(self.nodes[index]),
+            Ok(index) => Err(unpack(self.nodes[index])),
             Err(index) => {
-                self.nodes.insert(index, (node.0, node.1));
+                self.nodes.insert(index, pack(node));
                 Ok(())
             }
         }
     }
 
     pub fn replace(&mut self, node: Node<S>, prev: NodeIndex) {
-        let Ok(index) = self.nodes.binary_search_by_key(&node.0, |(size, _)| *size) else {
+        let Ok(index) = self
+            .nodes
+            .binary_search_by_key(&node.0, |PackedNode(size, _)| *size)
+        else {
             return;
         };
 
         if node.1 == self.nodes[index].1 {
-            self.nodes[index].1 = prev;
+            self.nodes[index].1 = PackedIndex(prev);
         }
     }
 
     pub fn remove(&mut self, node: Node<S>) {
-        let Ok(index) = self.nodes.binary_search_by_key(&node.0, |(size, _)| *size) else {
+        let Ok(index) = self
+            .nodes
+            .binary_search_by_key(&node.0, |PackedNode(size, _)| *size)
+        else {
             return;
         };
 
@@ -58,11 +73,11 @@ impl<S: SizeType> Freelist<S> {
 
         let old_index = self
             .nodes
-            .binary_search_by_key(&old_size, |(size, _)| *size);
+            .binary_search_by_key(&old_size, |PackedNode(size, _)| *size);
 
         let new_index = self
             .nodes
-            .binary_search_by_key(&new_size, |(size, _)| *size);
+            .binary_search_by_key(&new_size, |PackedNode(size, _)| *size);
 
         if let Ok(old_index) = old_index
             && node_index == self.nodes[old_index].1
@@ -70,13 +85,13 @@ impl<S: SizeType> Freelist<S> {
             match new_index {
                 Ok(new_index) => {
                     // replace old
-                    self.nodes[old_index].1 = prev;
-                    return Err(self.nodes[new_index]);
+                    self.nodes[old_index].1 = PackedIndex(prev);
+                    return Err(unpack(self.nodes[new_index]));
                 }
                 Err(new_index) => {
                     // replace old, insert new
-                    self.nodes[old_index].1 = prev;
-                    self.nodes.insert(new_index, (new_size, node_index));
+                    self.nodes[old_index].1 = PackedIndex(prev);
+                    self.nodes.insert(new_index, pack((new_size, node_index)));
                     return Ok(());
                 }
             }
@@ -85,11 +100,11 @@ impl<S: SizeType> Freelist<S> {
         match new_index {
             Ok(new_index) => {
                 // nothing
-                Err(self.nodes[new_index])
+                Err(unpack(self.nodes[new_index]))
             }
             Err(new_index) => {
                 // insert new
-                self.nodes.insert(new_index, (new_size, node_index));
+                self.nodes.insert(new_index, pack((new_size, node_index)));
                 Ok(())
             }
         }
@@ -106,11 +121,11 @@ impl<S: SizeType> Freelist<S> {
 
         let old_index = self
             .nodes
-            .binary_search_by_key(&old_size, |(size, _)| *size);
+            .binary_search_by_key(&old_size, |PackedNode(size, _)| *size);
 
         let new_index = self
             .nodes
-            .binary_search_by_key(&new_size, |(size, _)| *size);
+            .binary_search_by_key(&new_size, |PackedNode(size, _)| *size);
 
         if let Ok(old_index) = old_index
             && node_index == self.nodes[old_index].1
@@ -118,7 +133,7 @@ impl<S: SizeType> Freelist<S> {
             match new_index {
                 Ok(new_index) => {
                     // remove old
-                    let existing = self.nodes[new_index];
+                    let existing = unpack(self.nodes[new_index]);
                     self.nodes.remove(old_index);
                     return Err(existing);
                 }
@@ -128,12 +143,12 @@ impl<S: SizeType> Freelist<S> {
                         if old_index + 1 != new_index {
                             self.nodes.copy_within(old_index + 1..new_index, old_index);
                         }
-                        self.nodes[new_index - 1] = (new_size, node_index);
+                        self.nodes[new_index - 1] = pack((new_size, node_index));
                     } else if old_index > new_index {
                         self.nodes.copy_within(new_index..old_index, new_index + 1);
-                        self.nodes[new_index] = (new_size, node_index);
+                        self.nodes[new_index] = pack((new_size, node_index));
                     } else {
-                        self.nodes[new_index] = (new_size, node_index);
+                        self.nodes[new_index] = pack((new_size, node_index));
                     }
 
                     return Ok(());
@@ -144,11 +159,11 @@ impl<S: SizeType> Freelist<S> {
         match new_index {
             Ok(new_index) => {
                 // nothing
-                Err(self.nodes[new_index])
+                Err(unpack(self.nodes[new_index]))
             }
             Err(new_index) => {
                 // insert new
-                self.nodes.insert(new_index, (new_size, node_index));
+                self.nodes.insert(new_index, pack((new_size, node_index)));
                 Ok(())
             }
         }
@@ -156,6 +171,26 @@ impl<S: SizeType> Freelist<S> {
 
     pub fn first_fit(&self, size: AlignedSize<S>) -> Option<Node<S>> {
         let index = self.nodes.partition_point(|node| node.0 < size);
-        self.nodes.get(index).cloned()
+        self.nodes.get(index).cloned().map(unpack)
+    }
+}
+
+fn pack<S: SizeType>(node: Node<S>) -> PackedNode<S> {
+    PackedNode(node.0, PackedIndex(node.1))
+}
+
+fn unpack<S: SizeType>(packed: PackedNode<S>) -> Node<S> {
+    (packed.0, packed.1.0)
+}
+
+impl PartialEq<NodeIndex> for PackedIndex {
+    fn eq(&self, other: &NodeIndex) -> bool {
+        { self.0 }.eq(other)
+    }
+}
+
+impl PartialEq<PackedIndex> for NodeIndex {
+    fn eq(&self, other: &PackedIndex) -> bool {
+        self.eq(&{ other.0 })
     }
 }
