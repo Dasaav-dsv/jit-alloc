@@ -737,35 +737,43 @@ impl<S: SizeType, const ALIGN: usize> AllocList<S, ALIGN> {
         }
     }
 
+    fn adjust_node(
+        &mut self,
+        node_index: NodeIndex,
+        delta_size: <S::Wide as Unsigned>::Signed,
+        new_offset: Option<AlignedOffset<S>>,
+    ) {
+        let node = &mut self[node_index];
+
+        let old_size = node.size();
+        let new_size = node
+            .size()
+            .as_wide()
+            .checked_add_signed(delta_size)
+            .and_then(AlignedSize::new)
+            .expect("size must fit node");
+
+        *node.size_mut() = new_size;
+
+        if let Some(new_offset) = new_offset {
+            *node.offset_mut() = new_offset;
+        }
+
+        if let Node::Free { .. } = self[node_index] {
+            self.adjust_in_freelist((old_size, node_index), new_size);
+        }
+    }
+
     fn insert_into_freelist(&mut self, (size, node_index): (AlignedSize<S>, NodeIndex)) {
         let _free = self[node_index].unwrap_free();
 
-        let Err((_, n_index)) = self.freelist.try_insert((size, node_index)) else {
-            return;
-        };
-
-        let (node, next) = self.get2_mut(node_index, n_index);
-        let node = node.unwrap_free();
-        let next = next.unwrap_free();
-
-        let nn_index = *next.next_free;
-        let np_index = *next.prev_free;
-
-        *node.next_free = Some(n_index);
-        *node.prev_free = Some(np_index.unwrap_or(n_index));
-
-        *next.next_free = Some(nn_index.unwrap_or(node_index));
-        *next.prev_free = Some(node_index);
-
-        if let Some(np_index) = np_index {
-            *self[np_index].unwrap_free().next_free = Some(node_index);
+        if let Err((_, next_index)) = self.freelist.try_insert((size, node_index)) {
+            self.link_free_node(node_index, next_index);
         }
     }
 
     fn remove_from_freelist(&mut self, (size, node_index): (AlignedSize<S>, NodeIndex)) {
-        let node = self[node_index].unwrap_free();
-        let next_free = *node.next_free;
-        let prev_free = *node.prev_free;
+        let prev_free = *self[node_index].unwrap_free().prev_free;
 
         if let Some(prev_free) = prev_free {
             self.freelist.replace((size, node_index), prev_free);
@@ -773,7 +781,55 @@ impl<S: SizeType, const ALIGN: usize> AllocList<S, ALIGN> {
             self.freelist.remove((size, node_index));
         }
 
+        self.unlink_free_node(node_index);
+    }
+
+    fn adjust_in_freelist(
+        &mut self,
+        (size, node_index): (AlignedSize<S>, NodeIndex),
+        new_size: AlignedSize<S>,
+    ) {
+        if size == new_size {
+            return;
+        }
+
+        let prev_free = *self[node_index].unwrap_free().prev_free;
+
+        self.unlink_free_node(node_index);
+
+        if let Err((_, next_index)) = self
+            .freelist
+            .adjust((size, node_index), new_size, prev_free)
+        {
+            self.link_free_node(node_index, next_index);
+        }
+    }
+
+    fn link_free_node(&mut self, node_index: NodeIndex, next_index: NodeIndex) {
+        let (node, next) = self.get2_mut(node_index, next_index);
+        let node = node.unwrap_free();
+        let next = next.unwrap_free();
+
+        let next_next_index = *next.next_free;
+        let next_prev_index = *next.prev_free;
+
+        *node.next_free = Some(next_index);
+        *node.prev_free = Some(next_prev_index.unwrap_or(next_index));
+
+        *next.next_free = Some(next_next_index.unwrap_or(node_index));
+        *next.prev_free = Some(node_index);
+
+        if let Some(next_prev_index) = next_prev_index {
+            *self[next_prev_index].unwrap_free().next_free = Some(node_index);
+        }
+    }
+
+    fn unlink_free_node(&mut self, node_index: NodeIndex) {
         let node = self[node_index].unwrap_free();
+
+        let next_free = *node.next_free;
+        let prev_free = *node.prev_free;
+
         *node.next_free = None;
         *node.prev_free = None;
 
@@ -800,38 +856,6 @@ impl<S: SizeType, const ALIGN: usize> AllocList<S, ALIGN> {
                 next_free.is_none() && prev_free.is_none(),
                 "broken list links",
             );
-        }
-    }
-
-    fn adjust_node(
-        &mut self,
-        node_index: NodeIndex,
-        delta_size: <S::Wide as Unsigned>::Signed,
-        new_offset: Option<AlignedOffset<S>>,
-    ) {
-        if let Node::Free { size, .. } = self[node_index] {
-            let node = (size, node_index);
-            self.remove_from_freelist(node);
-        }
-
-        let node = &mut self[node_index];
-
-        let new_size = node
-            .size()
-            .as_wide()
-            .checked_add_signed(delta_size)
-            .and_then(AlignedSize::new)
-            .expect("size must fit node");
-
-        *node.size_mut() = new_size;
-
-        if let Some(new_offset) = new_offset {
-            *node.offset_mut() = new_offset;
-        }
-
-        if let Node::Free { size, .. } = self[node_index] {
-            let node = (size, node_index);
-            self.insert_into_freelist(node);
         }
     }
 
