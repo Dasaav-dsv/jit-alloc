@@ -797,10 +797,14 @@ impl<S: SizeType, const ALIGN: usize> AllocList<S, ALIGN> {
 
         self.unlink_free_node(node_index);
 
-        if let Err((_, next_index)) = self
-            .freelist
-            .adjust((size, node_index), new_size, prev_free)
-        {
+        let maybe_next_index = if let Some(prev_free) = prev_free {
+            self.freelist
+                .adjust_replace((size, node_index), new_size, prev_free)
+        } else {
+            self.freelist.adjust_remove((size, node_index), new_size)
+        };
+
+        if let Err((_, next_index)) = maybe_next_index {
             self.link_free_node(node_index, next_index);
         }
     }

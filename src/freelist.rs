@@ -26,16 +26,6 @@ impl<S: SizeType> Freelist<S> {
         }
     }
 
-    pub fn remove(&mut self, node: Node<S>) {
-        let Ok(index) = self.nodes.binary_search_by_key(&node.0, |(size, _)| *size) else {
-            return;
-        };
-
-        if node.1 == self.nodes[index].1 {
-            self.nodes.remove(index);
-        }
-    }
-
     pub fn replace(&mut self, node: Node<S>, prev: NodeIndex) {
         let Ok(index) = self.nodes.binary_search_by_key(&node.0, |(size, _)| *size) else {
             return;
@@ -46,11 +36,21 @@ impl<S: SizeType> Freelist<S> {
         }
     }
 
-    pub fn adjust(
+    pub fn remove(&mut self, node: Node<S>) {
+        let Ok(index) = self.nodes.binary_search_by_key(&node.0, |(size, _)| *size) else {
+            return;
+        };
+
+        if node.1 == self.nodes[index].1 {
+            self.nodes.remove(index);
+        }
+    }
+
+    pub fn adjust_replace(
         &mut self,
         (old_size, node_index): Node<S>,
         new_size: AlignedSize<S>,
-        prev: Option<NodeIndex>,
+        prev: NodeIndex,
     ) -> Result<(), Node<S>> {
         if old_size == new_size {
             return Ok(());
@@ -67,25 +67,62 @@ impl<S: SizeType> Freelist<S> {
         if let Ok(old_index) = old_index
             && node_index == self.nodes[old_index].1
         {
-            match (new_index, prev) {
-                (Ok(new_index), Some(prev)) => {
+            match new_index {
+                Ok(new_index) => {
                     // replace old
                     self.nodes[old_index].1 = prev;
                     return Err(self.nodes[new_index]);
                 }
-                (Ok(new_index), None) => {
-                    // remove old
-                    let existing = self.nodes[new_index];
-                    self.nodes.remove(old_index);
-                    return Err(existing);
-                }
-                (Err(new_index), Some(prev)) => {
+                Err(new_index) => {
                     // replace old, insert new
                     self.nodes[old_index].1 = prev;
                     self.nodes.insert(new_index, (new_size, node_index));
                     return Ok(());
                 }
-                (Err(new_index), None) => {
+            }
+        }
+
+        match new_index {
+            Ok(new_index) => {
+                // nothing
+                Err(self.nodes[new_index])
+            }
+            Err(new_index) => {
+                // insert new
+                self.nodes.insert(new_index, (new_size, node_index));
+                Ok(())
+            }
+        }
+    }
+
+    pub fn adjust_remove(
+        &mut self,
+        (old_size, node_index): Node<S>,
+        new_size: AlignedSize<S>,
+    ) -> Result<(), Node<S>> {
+        if old_size == new_size {
+            return Ok(());
+        }
+
+        let old_index = self
+            .nodes
+            .binary_search_by_key(&old_size, |(size, _)| *size);
+
+        let new_index = self
+            .nodes
+            .binary_search_by_key(&new_size, |(size, _)| *size);
+
+        if let Ok(old_index) = old_index
+            && node_index == self.nodes[old_index].1
+        {
+            match new_index {
+                Ok(new_index) => {
+                    // remove old
+                    let existing = self.nodes[new_index];
+                    self.nodes.remove(old_index);
+                    return Err(existing);
+                }
+                Err(new_index) => {
                     // remove old, insert new
                     if old_index < new_index {
                         if old_index + 1 != new_index {
