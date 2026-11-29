@@ -23,3 +23,9 @@ impl Drop for JitWriteProtect {
         }
     }
 }
+
+impl Default for JitWriteProtect {
+    fn default() -> Self {
+        Self::new()
+    }
+}

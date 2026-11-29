@@ -13,7 +13,7 @@ pub struct Freelist<S: SizeType> {
 pub struct PackedNode<S: SizeType>(AlignedSize<S>, PackedIndex);
 
 #[derive(Clone, Copy, Debug)]
-#[repr(packed)]
+#[repr(Rust, packed)]
 struct PackedIndex(NodeIndex);
 
 impl<S: SizeType> Freelist<S> {
