@@ -122,8 +122,8 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
     pub const fn new() -> Self {
         let _ = Self::MIN_ALIGN;
         Self {
-            addr_bounds: None,
             source: MemmapSource::new(),
+            addr_bounds: None,
             shards_by_rx: BTreeMap::new(),
             large_shards_by_rx: HashMap::with_hasher(FxBuildHasher),
             nodes: AllocList::new(),
@@ -184,6 +184,7 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
         let source = unsafe { MemmapSource::new_with_fd(fd)? };
         Ok(Self {
             source,
+            addr_bounds: None,
             shards_by_rx: BTreeMap::new(),
             large_shards_by_rx: HashMap::with_hasher(FxBuildHasher),
             nodes: AllocList::new(),
@@ -224,7 +225,7 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
     #[cfg(all(unix, not(miri)))]
     pub unsafe fn new_with_source_fd_in(
         fd: core::ffi::c_int,
-        addr_bounds: impl RangeBounds<usize>,
+        addr_bounds: impl ops::RangeBounds<usize>,
     ) -> error::OsResult<Option<Self>> {
         let _ = Self::MIN_ALIGN;
         let source = unsafe { MemmapSource::new_with_fd(fd)? };
