@@ -1,19 +1,26 @@
 #![allow(unused, nonstandard_style, clippy::upper_case_acronyms)]
 
-use core::ffi::c_void;
+use core::ffi::{c_char, c_void};
 
 pub type BOOL = i32;
 pub type WCHAR = u16;
 pub type WORD = u16;
 pub type DWORD = u32;
+pub type DWORD64 = u64;
+pub type ULONG = u32;
+pub type ULONG64 = u64;
 pub type SIZE_T = usize;
 pub type DWORD_PTR = usize;
 
+pub type PVOID = *mut c_void;
 pub type LPVOID = *mut c_void;
 pub type LPCVOID = *const c_void;
+pub type LPCSTR = *const c_char;
 pub type LPCWSTR = *const WCHAR;
 
 pub type HANDLE = *mut c_void;
+
+pub type FARPROC = Option<unsafe extern "system" fn() -> i32>;
 
 pub const ALLOCATION_GRANULARITY: DWORD = 65536;
 
@@ -24,6 +31,10 @@ pub const PAGE_EXECUTE_READWRITE: DWORD = 0x00000040;
 pub const FILE_MAP_READ: DWORD = 0x00000004;
 pub const FILE_MAP_WRITE: DWORD = 0x00000002;
 pub const FILE_MAP_EXECUTE: DWORD = 0x00000020;
+
+pub const PAGE_EXECUTE_READ: DWORD = 0x00000020;
+
+pub const MemExtendedParameterAddressRequirements: DWORD64 = 1;
 
 #[derive(Clone, Copy, Debug)]
 #[repr(C)]
@@ -52,6 +63,42 @@ pub struct SECURITY_ATTRIBUTES {
 }
 
 pub type LPSECURITY_ATTRIBUTES = *mut SECURITY_ATTRIBUTES;
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub struct MEM_EXTENDED_PARAMETER {
+    pub Type: DWORD64,
+    pub Union: MEM_EXTENDED_PARAMETER_UNION,
+}
+
+#[derive(Clone, Copy)]
+#[repr(C)]
+pub union MEM_EXTENDED_PARAMETER_UNION {
+    pub ULong64: DWORD64,
+    pub Pointer: PVOID,
+    pub Size: SIZE_T,
+    pub Handle: HANDLE,
+    pub ULong: DWORD,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MEM_ADDRESS_REQUIREMENTS {
+    pub LowestStartingAddress: PVOID,
+    pub HighestEndingAddress: PVOID,
+    pub Alignment: SIZE_T,
+}
+
+pub type MapViewOfFile3 = unsafe extern "system" fn(
+    FileMapping: HANDLE,
+    Process: HANDLE,
+    BaseAddress: PVOID,
+    Offset: ULONG64,
+    ViewSize: SIZE_T,
+    AllocationType: ULONG,
+    PageProtection: ULONG,
+    ExtendedParameters: *mut MEM_EXTENDED_PARAMETER,
+    ParameterCount: ULONG,
+) -> PVOID;
 
 macro_rules! os_mock_impl {
     ($(#[$($attr:tt)+])* unsafe extern $cc:literal {
@@ -143,6 +190,12 @@ os_mock_impl! {
         pub unsafe fn GetSystemInfo(lpSystemInfo: LPSYSTEM_INFO) {
             assert!(!lpSystemInfo.is_null());
         }
+
+        pub unsafe fn GetCurrentProcess() -> HANDLE {}
+
+        pub unsafe fn GetModuleHandleW(lpModuleName: LPCWSTR) -> HANDLE {}
+
+        pub unsafe fn GetProcAddress(hModule: HANDLE, lpProcName: LPCSTR) -> FARPROC {}
 
         pub unsafe fn CreateFileMappingW(
             hFile: HANDLE,

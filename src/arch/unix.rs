@@ -15,6 +15,7 @@ use core::{
 };
 
 use crate::{
+    AddrBounds,
     arch::unix::{
         errno::__errno_location,
         ffi::{
@@ -64,12 +65,29 @@ pub unsafe fn map_rx_rw(
     unsafe { fd_provider.mmap_rx_rw(size, 0) }
 }
 
+/// Allocates a read-execute and a read-write mapping pointing to the same memory
+/// in the provided address range.
+///
+/// The mappings may overlap and `pthread_jit_write_protect_np` must be called before
+/// writing to the mapping on macOS.
+///
+/// # Safety
+///
+/// `size` must be a multiple of the value returned by [`granularity`].
+pub unsafe fn map_rx_rw_in(
+    size: usize,
+    fd_provider: &mut BackingFdProvider,
+    (low_addr, high_addr): AddrBounds,
+) -> OsResult<Option<(*const u8, *mut u8)>> {
+    unimplemented!()
+}
+
 /// Releases a read-execute and a read-write mapping pair.
 ///
 /// # Safety
 ///
 /// `rx_ptr` and `rw_ptr` must be both returned by a call to [`map_rx_rw`] with the same `size`.
-pub unsafe fn unmap_rw_rx(rx_ptr: *const u8, rw_ptr: *mut u8, size: usize) -> OsResult<()> {
+pub unsafe fn unmap_rx_rw(rx_ptr: *const u8, rw_ptr: *mut u8, size: usize) -> OsResult<()> {
     unsafe {
         let res = os_err_if!(munmap(rx_ptr as *mut c_void, size as size_t) == -1);
         res.chain(unmap_rw(rx_ptr, rw_ptr, size))?;
@@ -617,7 +635,7 @@ mod tests {
     use crate::arch::unix::{
         BackingFdProvider,
         ffi::{FILE, Os, PAGE_SIZE, timespec},
-        granularity, map_rx_rw, unmap_rw_rx,
+        granularity, map_rx_rw, unmap_rx_rw,
     };
 
     #[test]
@@ -673,7 +691,7 @@ mod tests {
             assert_eq!(rw.align_offset(granularity), 0);
 
             unsafe {
-                unmap_rw_rx(rx, rw, granularity).unwrap();
+                unmap_rx_rw(rx, rw, granularity).unwrap();
             }
         });
     }

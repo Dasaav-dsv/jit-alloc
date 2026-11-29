@@ -50,7 +50,7 @@ macro_rules! os_err_if {
                 debug_assertions => Err($crate::error::OsError::new(
                     code,
                     ::core::format_args!(
-                        "{}({:?})",
+                        "{}{:?}",
                         ::core::stringify!($path0$(::$path)*),
                         ($((&&&Specialize($params)).as_debug(),)*)
                     ),

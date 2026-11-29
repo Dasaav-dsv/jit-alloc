@@ -2,7 +2,7 @@
 
 #![cfg_attr(miri, allow(unused))]
 
-use core::num::NonZero;
+use core::{fmt, num::NonZero};
 
 use thiserror::Error;
 
@@ -13,7 +13,7 @@ pub(crate) mod os;
 pub(crate) type OsResult<T> = Result<T, OsError>;
 
 /// An operating system error encountered managing executable memory.
-#[derive(Error, Debug)]
+#[derive(Error)]
 #[error(transparent)]
 pub struct OsError {
     inner: OsErrorInner,
@@ -112,6 +112,12 @@ impl OsError {
 
     pub(crate) fn chain(&mut self, other: Self) {
         self.inner.chain(other.inner);
+    }
+}
+
+impl fmt::Debug for OsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self, f)
     }
 }
 

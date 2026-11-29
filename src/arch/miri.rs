@@ -32,7 +32,7 @@ pub unsafe fn map_rx_rw(size: usize) -> OsResult<Option<(*const u8, *mut u8)>> {
 /// # Safety
 ///
 /// `rx_ptr` and `rw_ptr` must be both returned by a call to [`map_rx_rw`] with the same `size`.
-pub unsafe fn unmap_rw_rx(rx_ptr: *const u8, rw_ptr: *mut u8, size: usize) -> OsResult<()> {
+pub unsafe fn unmap_rx_rw(rx_ptr: *const u8, rw_ptr: *mut u8, size: usize) -> OsResult<()> {
     unsafe { unmap_rw(rx_ptr, rw_ptr, size) }
 }
 

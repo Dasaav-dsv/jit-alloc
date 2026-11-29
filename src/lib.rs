@@ -7,7 +7,7 @@ extern crate alloc;
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
-use core::{alloc::Layout, ops};
+use core::{alloc::Layout, num::NonZero, ops};
 
 use alloc::collections::BTreeMap;
 use hashbrown::HashMap;
@@ -51,6 +51,7 @@ impl SizeType for u8 {}
 impl SizeType for u16 {}
 
 type Addr = usize;
+type AddrBounds = (NonZero<usize>, NonMax<usize>);
 
 type AlignedSize<S> = Positive<S>;
 type AlignedOffset<S> = S;
@@ -59,11 +60,10 @@ type NodeIndex = NonMax<u32>;
 type ShardIndex = NonMax<u32>;
 
 /// An executable memory allocator, the primary type of this crate.
-///
-/// TODO
 #[derive(Debug)]
 pub struct JitAlloc<S: SizeType = u16, const ALIGN: usize = 1> {
     source: MemmapSource,
+    addr_bounds: Option<AddrBounds>,
 
     shards_by_rx: BTreeMap<Addr, ShardIndex>,
     large_shards_by_rx: HashMap<Addr, LargeShard, FxBuildHasher>,
@@ -122,11 +122,32 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
     pub const fn new() -> Self {
         let _ = Self::MIN_ALIGN;
         Self {
+            addr_bounds: None,
             source: MemmapSource::new(),
             shards_by_rx: BTreeMap::new(),
             large_shards_by_rx: HashMap::with_hasher(FxBuildHasher),
             nodes: AllocList::new(),
         }
+    }
+
+    /// Returns a new allocator instance which will only allocate executable memory
+    /// in the provided address range.
+    ///
+    /// Calling this does not allocate any memory.
+    ///
+    /// If `addr_bounds` are impossible to satisfy returns `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use jit_alloc::JitAlloc;
+    ///
+    /// let alloc = JitAlloc::<u8, 16>::new_in(..=0xffff_ffff).unwrap();
+    /// ```
+    #[cfg(not(miri))]
+    pub fn new_in(addr_bounds: impl ops::RangeBounds<usize>) -> Option<Self> {
+        let _ = Self::MIN_ALIGN;
+        Self::new_with_source_in(MemmapSource::new(), addr_bounds)
     }
 
     /// Returns a new allocator that uses a user provided fd to map as executable memory.
@@ -162,6 +183,86 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
         let _ = Self::MIN_ALIGN;
         let source = unsafe { MemmapSource::new_with_fd(fd)? };
         Ok(Self {
+            source,
+            shards_by_rx: BTreeMap::new(),
+            large_shards_by_rx: HashMap::with_hasher(FxBuildHasher),
+            nodes: AllocList::new(),
+        })
+    }
+
+    /// Returns a new allocator that uses a user provided fd to map as executable memory
+    /// only in the provided address range.
+    ///
+    /// The ownership of the file descriptor is passed to this function. It must be opened
+    /// with at least read and write permissions.
+    ///
+    /// If `addr_bounds` are impossible to satisfy returns `Ok(None)`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{fs::File, os::fd::IntoRawFd};
+    ///
+    /// use jit_alloc::JitAlloc;
+    ///
+    /// let file = File::options()
+    ///     .read(true)
+    ///     .write(true)
+    ///     .create(true)
+    ///     .open("example")
+    ///     .unwrap();
+    ///
+    /// let alloc = unsafe {
+    ///     JitAlloc::<u16, 1>::new_with_source_fd(file.into_raw_fd()).unwrap()
+    /// };
+    /// ```
+    ///
+    /// # Safety
+    ///
+    /// Other code must not modify the underlying file or use this fd. All memory mapped file
+    /// dangers and caveats apply.
+    #[cfg(all(unix, not(miri)))]
+    pub unsafe fn new_with_source_fd_in(
+        fd: core::ffi::c_int,
+        addr_bounds: impl RangeBounds<usize>,
+    ) -> error::OsResult<Option<Self>> {
+        let _ = Self::MIN_ALIGN;
+        let source = unsafe { MemmapSource::new_with_fd(fd)? };
+        Ok(Self::new_with_source_in(source, addr_bounds))
+    }
+
+    #[cfg(not(miri))]
+    fn new_with_source_in(
+        source: MemmapSource,
+        addr_bounds: impl ops::RangeBounds<usize>,
+    ) -> Option<Self> {
+        let granularity = source.granularity();
+        assert!(granularity.is_power_of_two());
+
+        let min_addr_incl = match addr_bounds.start_bound() {
+            ops::Bound::Included(addr) => Some(*addr),
+            ops::Bound::Excluded(addr) => addr.checked_add(1),
+            ops::Bound::Unbounded => Some(1),
+        };
+
+        let max_addr_excl = match addr_bounds.end_bound() {
+            ops::Bound::Included(addr) => addr.saturating_add(1),
+            ops::Bound::Excluded(addr) => *addr,
+            ops::Bound::Unbounded => usize::MAX,
+        };
+
+        let min_addr = min_addr_incl
+            .and_then(|addr| addr.checked_next_multiple_of(granularity))
+            .and_then(NonZero::new)?;
+
+        let max_addr = NonMax::new(max_addr_excl & granularity.wrapping_neg())?;
+
+        if max_addr.get() < min_addr.get() || max_addr.get() - min_addr.get() < Self::SHARD_SIZE {
+            return None;
+        }
+
+        Some(Self {
+            addr_bounds: Some((min_addr, max_addr)),
             source,
             shards_by_rx: BTreeMap::new(),
             large_shards_by_rx: HashMap::with_hasher(FxBuildHasher),
@@ -237,12 +338,7 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
         let layout = self.pad_layout_large(layout)?;
 
         let size = layout.size();
-        let (rx_ptr, rw_ptr) = self.source.map_rx_rw(size)?.ok_or(AllocateError::Other)?;
-
-        #[cfg(not(test))]
-        unsafe {
-            trap_rx_rw(rx_ptr, rw_ptr, size);
-        }
+        let (rx_ptr, rw_ptr) = self.map_rx_rw(size)?;
 
         self.large_shards_by_rx.insert(
             rx_ptr.addr(),
@@ -258,13 +354,7 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
 
     fn allocate_shard(&mut self) -> Result<NodeIndex, AllocateError> {
         let size = self.shard_size();
-
-        let (rx_ptr, rw_ptr) = self.source.map_rx_rw(size)?.ok_or(AllocateError::Other)?;
-
-        #[cfg(not(test))]
-        unsafe {
-            trap_rx_rw(rx_ptr, rw_ptr, size);
-        }
+        let (rx_ptr, rw_ptr) = self.map_rx_rw(size)?;
 
         let shard_index = self
             .nodes
@@ -287,7 +377,7 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
         ) {
             Ok(index) => index,
             Err(e) => unsafe {
-                let _ = self.source.unmap_rw_rx(rx_ptr, rw_ptr, size);
+                let _ = self.source.unmap_rx_rw(rx_ptr, rw_ptr, size);
                 return Err(e);
             },
         };
@@ -397,7 +487,7 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
 
             unsafe {
                 let size = self.shard_size();
-                self.source.unmap_rw_rx(rx_ptr, rw_ptr, size)?;
+                self.source.unmap_rx_rw(rx_ptr, rw_ptr, size)?;
             }
         } else if !cfg!(test) {
             let size_bytes = size.as_wide().as_usize() * ALIGN;
@@ -437,10 +527,30 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
 
         unsafe {
             self.source
-                .unmap_rw_rx(shard.rx_ptr, shard.rw_ptr, shard.size)?;
+                .unmap_rx_rw(shard.rx_ptr, shard.rw_ptr, shard.size)?;
         }
 
         Ok(())
+    }
+
+    fn map_rx_rw(&mut self, size: usize) -> Result<(*const u8, *mut u8), AllocateError> {
+        let (rx_ptr, rw_ptr) = match self.addr_bounds {
+            None => self.source.map_rx_rw(size)?.ok_or(AllocateError::Other)?,
+            #[cfg(miri)]
+            _ => unreachable!(),
+            #[cfg(not(miri))]
+            Some(bounds) => self
+                .source
+                .map_rx_rw_in(size, bounds)?
+                .ok_or(AllocateError::Capacity)?,
+        };
+
+        #[cfg(not(test))]
+        unsafe {
+            trap_rx_rw(rx_ptr, rw_ptr, size);
+        }
+
+        Ok((rx_ptr, rw_ptr))
     }
 
     fn pad_layout_small(
@@ -512,13 +622,13 @@ impl<S: SizeType, const ALIGN: usize> Drop for JitAlloc<S, ALIGN> {
             for shard in self.nodes.shards.drain() {
                 let _ = self
                     .source
-                    .unmap_rw_rx(shard.rx_ptr, shard.rw_ptr, shard.size);
+                    .unmap_rx_rw(shard.rx_ptr, shard.rw_ptr, shard.size);
             }
 
             for (_, shard) in self.large_shards_by_rx.drain() {
                 let _ = self
                     .source
-                    .unmap_rw_rx(shard.rx_ptr, shard.rw_ptr, shard.size);
+                    .unmap_rx_rw(shard.rx_ptr, shard.rw_ptr, shard.size);
             }
         }
     }
