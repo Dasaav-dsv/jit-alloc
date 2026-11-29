@@ -326,11 +326,6 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
         let rw_ptr = shard.rw_ptr.wrapping_add(offset_bytes);
         assert_eq!(rw_ptr.align_offset(layout.align()), 0, "alignment failed");
 
-        #[cfg(not(test))]
-        unsafe {
-            trap_rx_rw(rx_ptr, rw_ptr, size_bytes);
-        }
-
         Ok((rx_ptr, rw_ptr))
     }
 
@@ -489,7 +484,7 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
                 let size = self.shard_size();
                 self.source.unmap_rx_rw(rx_ptr, rw_ptr, size)?;
             }
-        } else if !cfg!(test) {
+        } else {
             let size_bytes = size.as_wide().as_usize() * ALIGN;
             let offset_bytes = offset.as_usize() * ALIGN;
 
@@ -545,7 +540,6 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
                 .ok_or(AllocateError::Capacity)?,
         };
 
-        #[cfg(not(test))]
         unsafe {
             trap_rx_rw(rx_ptr, rw_ptr, size);
         }
