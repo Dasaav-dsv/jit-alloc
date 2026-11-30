@@ -159,7 +159,7 @@ os_consts_impl! {
     pub const S_IWUSR: mode_t = 0o0200;
 
     #[cfg(target_os = "freebsd")]
-    pub const SHM_ANON: *mut c_char = 1 as *mut c_char;
+    pub const SHM_ANON: *mut c_char =  core::ptr::without_provenance_mut(1);
 
     #[cfg(any(target_os = "linux", target_os = "android"))]
     pub const SYS_memfd_create: c_long = 319;
