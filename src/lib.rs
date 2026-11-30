@@ -240,13 +240,26 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
         let granularity = source.granularity();
         assert!(granularity.is_power_of_two());
 
-        let min_addr_incl = match addr_bounds.start_bound() {
+        let start_bound = addr_bounds.start_bound();
+        let end_bound = addr_bounds.end_bound();
+
+        if let (ops::Bound::Unbounded, ops::Bound::Unbounded) = (start_bound, end_bound) {
+            return Some(Self {
+                addr_bounds: None,
+                source,
+                shards_by_rx: BTreeMap::new(),
+                large_shards_by_rx: HashMap::with_hasher(FxBuildHasher),
+                nodes: AllocList::new(),
+            });
+        }
+
+        let min_addr_incl = match start_bound {
             ops::Bound::Included(addr) => Some(*addr),
             ops::Bound::Excluded(addr) => addr.checked_add(1),
             ops::Bound::Unbounded => Some(1),
         };
 
-        let max_addr_excl = match addr_bounds.end_bound() {
+        let max_addr_excl = match end_bound {
             ops::Bound::Included(addr) => addr.saturating_add(1),
             ops::Bound::Excluded(addr) => *addr,
             ops::Bound::Unbounded => usize::MAX,
