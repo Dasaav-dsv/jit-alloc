@@ -31,6 +31,7 @@ use crate::{
 
 mod errno;
 mod ffi;
+mod region;
 
 #[allow(unused)]
 const PROT_RX: c_int = PROT_READ | PROT_EXEC;
@@ -62,7 +63,7 @@ pub unsafe fn map_rx_rw(
     size: usize,
     fd_provider: &mut BackingFdProvider,
 ) -> OsResult<Option<(*const u8, *mut u8)>> {
-    unsafe { fd_provider.mmap_rx_rw(size, 0) }
+    unsafe { fd_provider.mmap_rx_rw_in(size, 0, None) }
 }
 
 /// Allocates a read-execute and a read-write mapping pointing to the same memory
@@ -74,12 +75,13 @@ pub unsafe fn map_rx_rw(
 /// # Safety
 ///
 /// `size` must be a multiple of the value returned by [`granularity`].
+#[cfg(not(miri))]
 pub unsafe fn map_rx_rw_in(
     size: usize,
     fd_provider: &mut BackingFdProvider,
-    (low_addr, high_addr): AddrBounds,
+    addr_bounds: AddrBounds,
 ) -> OsResult<Option<(*const u8, *mut u8)>> {
-    unimplemented!()
+    unsafe { fd_provider.mmap_rx_rw_in(size, 0, Some(addr_bounds)) }
 }
 
 /// Releases a read-execute and a read-write mapping pair.
@@ -142,7 +144,7 @@ impl BackingFdProvider {
             BackingFd::Resizable { fd, offset: 0 }
         }
 
-        // 1. `memfd_create` (Linux and Android only)
+        // 1. `memfd_create` (Linux, Android, FreeBSD and NetBSD only)
         // 2. `ASharedMemory_create` (Android only)
         // 3. `shm_open` with `SHM_ANON` (FreeBSD only)
         // 4. anonymous RWX mapping
@@ -157,7 +159,12 @@ impl BackingFdProvider {
         // 9. `open` in $TMPDIR or /tmp with a randomly assigned name
         #[cfg(all(unix, not(miri)))]
         let strategies: &'static [OpenStrategy] = &[
-            #[cfg(any(target_os = "linux", target_os = "android"))]
+            #[cfg(any(
+                target_os = "linux",
+                target_os = "android",
+                target_os = "freebsd",
+                target_os = "netbsd"
+            ))]
             |_, size| BackingFd::try_map_resize(size, memfd_create()?, fixed),
             #[cfg(all(target_os = "android", feature = "asharedmem"))]
             |_, size| BackingFd::try_map(size, asharedmem_create(size)?, fixed),
@@ -232,7 +239,7 @@ impl BackingFdProvider {
     ///
     /// Other code must not modify the underlying file or use this fd. All memory mapped file
     /// dangers and caveats apply.
-    #[cfg(unix)]
+    #[cfg(all(unix, not(miri)))]
     pub unsafe fn new_with_fd(fd: c_int) -> OsResult<Self> {
         let fd = unsafe { BackingFd::with_user_fd(fd)? };
         Ok(Self {
@@ -243,7 +250,8 @@ impl BackingFdProvider {
         })
     }
 
-    /// Allocates a read-execute and a read-write mapping pointing to the same memory.
+    /// Allocates a read-execute and a read-write mapping pointing to the same memory
+    /// in the provided address range.
     ///
     /// The mappings may overlap and `pthread_jit_write_protect_np` must be called before
     /// writing to the mapping on macOS.
@@ -251,10 +259,11 @@ impl BackingFdProvider {
     /// # Safety
     ///
     /// `size` must be a multiple of the value returned by [`granularity`].
-    unsafe fn mmap_rx_rw(
+    unsafe fn mmap_rx_rw_in(
         &mut self,
         size: usize,
         flags: c_int,
+        addr_bounds: Option<AddrBounds>,
     ) -> OsResult<Option<(*const u8, *mut u8)>> {
         if self.last_fd.is_none() {
             // This is first time initialization or the last fd was discarded.
@@ -267,7 +276,13 @@ impl BackingFdProvider {
             return Ok(None);
         };
 
-        let rx_rw = unsafe { fd.mmap_rx_rw(size, flags)? };
+        let rx_rw = match addr_bounds {
+            None => unsafe { fd.mmap_rx_rw(size, flags)? },
+            #[cfg(not(miri))]
+            Some(bounds) => unsafe { fd.mmap_rx_rw_in(size, flags, bounds)? },
+            #[cfg(miri)]
+            _ => unreachable!(),
+        };
 
         // Fixed size fd are mapped fully and can't be reused.
         if !matches!(fd, BackingFd::FixedSize { .. }) {
@@ -303,7 +318,7 @@ impl BackingFdProvider {
 }
 
 impl BackingFd {
-    #[cfg(unix)]
+    #[cfg(all(unix, not(miri)))]
     pub unsafe fn with_user_fd(fd: c_int) -> OsResult<Self> {
         let fd = unsafe { os_err_if!(dup(fd) == -1).chain(os_err_if!(close(fd) == -1))? };
         let size = granularity();
@@ -323,44 +338,107 @@ impl BackingFd {
         size: usize,
         flags: c_int,
     ) -> OsResult<Option<(*const u8, *mut u8)>> {
-        /// Allocates a single RWX mapping (fallback or macOS specific).
-        unsafe fn mmap_rwx(
-            len: size_t,
-            mut flags: c_int,
-            fd: c_int,
-            offset: off_t,
-        ) -> OsResult<(*const u8, *mut u8)> {
-            flags |= MAP_PRIVATE;
-
-            if fd == -1 {
-                flags |= MAP_ANONYMOUS;
-            }
-
-            #[cfg(any(test, target_vendor = "apple"))]
-            {
-                flags |= ffi::MAP_JIT;
-            }
-
-            let rwx = unsafe {
-                os_err_if!(
-                    mmap(ptr::null_mut::<c_void>(), len, PROT_RWX, flags, fd, offset) == MAP_FAILED
-                )?
-            };
-
-            Ok((rwx as *const u8, rwx as *mut u8))
-        }
+        let mmap = |len, prot, flags, fd, offset| unsafe {
+            os_err_if!(mmap(ptr::null_mut::<c_void>(), len, prot, flags, fd, offset) == MAP_FAILED)
+                .map(Some)
+        };
 
         let Ok(len) = size.try_into() else {
             return Ok(None);
         };
 
-        let (fd, offset) = match self {
+        let Some((fd, offset)) = self.grow_fd_for_map(len)? else {
+            unsafe {
+                return mmap_rwx_with(len, flags, -1, 0, mmap);
+            }
+        };
+
+        cfg_select! {
+            // On macOS return a single mapping with the MAP_JIT flag.
+            target_vendor = "apple" => unsafe { mmap_rwx_with(len, flags, fd, offset, mmap) },
+            // On other platforms return a double mapping.
+            _ => unsafe { mmap_rx_rw_with(len, flags, fd, offset, mmap) },
+        }
+    }
+
+    /// Allocates a read-execute and a read-write mapping pointing to the same memory
+    /// in the provided address range.
+    ///
+    /// The mappings may overlap and `pthread_jit_write_protect_np` must be called before
+    /// writing to the mapping on macOS.
+    ///
+    /// # Safety
+    ///
+    /// `size` must be a multiple of the value returned by [`granularity`].
+    #[cfg(not(miri))]
+    unsafe fn mmap_rx_rw_in(
+        &mut self,
+        size: usize,
+        flags: c_int,
+        (low_addr, high_addr): AddrBounds,
+    ) -> OsResult<Option<(*const u8, *mut u8)>> {
+        let mmap_in = |len, prot, flags, fd, offset| unsafe {
+            #[cfg(target_os = "linux")]
+            let flags = flags | libc::MAP_FIXED_NOREPLACE;
+
+            #[cfg(target_os = "freebsd")]
+            let flags = flags | libc::MAP_FIXED | libc::MAP_EXCL;
+
+            #[cfg(any(target_os = "netbsd", target_os = "openbsd"))]
+            let flags = flags | libc::MAP_TRYFIXED;
+
+            for hint in region::free_region_iter((low_addr, high_addr), size)? {
+                let hint = hint?;
+
+                let ptr = match os_err_if!(mmap(hint, len, prot, flags, fd, offset) == MAP_FAILED) {
+                    Ok(ptr) => {
+                        let addr = ptr.addr();
+
+                        if addr >= low_addr.get() && addr < high_addr.get() - size {
+                            return Ok(Some(ptr));
+                        }
+
+                        ptr
+                    }
+                    #[cfg(target_os = "linux")]
+                    Err(e) if e.code() == Some(libc::EEXIST) => continue,
+                    #[cfg(target_os = "freebsd")]
+                    Err(e) if e.code() == Some(libc::EINVAL) => continue,
+                    Err(e) => return Err(e),
+                };
+
+                os_err_if!(munmap(ptr, len) == -1)?;
+            }
+
+            Ok(None)
+        };
+
+        let Ok(len) = size.try_into() else {
+            return Ok(None);
+        };
+
+        let Some((fd, offset)) = self.grow_fd_for_map(len)? else {
+            unsafe {
+                return mmap_rwx_with(len, flags, -1, 0, mmap_in);
+            }
+        };
+
+        cfg_select! {
+            // On macOS return a single mapping with the MAP_JIT flag.
+            target_vendor = "apple" => unsafe { mmap_rwx_with(len, flags, fd, offset, mmap_in) },
+            // On other platforms return a double mapping.
+            _ => unsafe { mmap_rx_rw_with(len, flags, fd, offset, mmap_in) },
+        }
+    }
+
+    fn grow_fd_for_map(&mut self, len: size_t) -> OsResult<Option<(c_int, off_t)>> {
+        match self {
             Self::Resizable { fd, offset } => {
                 let Ok(cur_offset) = off_t::try_from(*offset) else {
                     return Ok(None);
                 };
 
-                let Some(new_offset) = offset.checked_add(size) else {
+                let Some(new_offset) = offset.checked_add(len as usize) else {
                     return Ok(None);
                 };
 
@@ -375,32 +453,10 @@ impl BackingFd {
 
                 *offset = new_offset;
 
-                (*fd, cur_offset)
+                Ok(Some((*fd, cur_offset)))
             }
-            Self::FixedSize { fd } => (*fd, 0),
-            Self::Anonymous => unsafe {
-                return mmap_rwx(len, flags, -1, 0).map(Some);
-            },
-        };
-
-        cfg_select! {
-            // On macOS return a single mapping with the MAP_JIT flag.
-            target_vendor = "apple" => mmap_rwx(len, flags, fd, offset).map(Some),
-            // On other platforms return a double mapping.
-            _ => {unsafe {
-                let flags = flags | MAP_SHARED;
-
-                let rx = os_err_if!(
-                    mmap(ptr::null_mut::<c_void>(), len, PROT_RX, flags, fd, offset) == MAP_FAILED
-                )?;
-
-                let rw = os_err_if!(
-                    mmap(ptr::null_mut::<c_void>(), len, PROT_RW, flags, fd, offset) == MAP_FAILED
-                )
-                .chain_err_with(|| os_err_if!(munmap(rx, len) == -1))?;
-
-                Ok(Some((rx as *const u8, rw as *mut u8)))
-            }}
+            Self::FixedSize { fd } => Ok(Some((*fd, 0))),
+            Self::Anonymous => Ok(None),
         }
     }
 
@@ -451,6 +507,52 @@ impl BackingFd {
     }
 }
 
+unsafe fn mmap_rwx_with(
+    len: size_t,
+    mut flags: c_int,
+    fd: c_int,
+    offset: off_t,
+    mmap_rwx: impl FnOnce(size_t, c_int, c_int, c_int, off_t) -> OsResult<Option<*mut c_void>>,
+) -> OsResult<Option<(*const u8, *mut u8)>> {
+    flags |= MAP_PRIVATE;
+
+    if fd == -1 {
+        flags |= MAP_ANONYMOUS;
+    }
+
+    #[cfg(any(test, target_vendor = "apple"))]
+    {
+        flags |= ffi::MAP_JIT;
+    }
+
+    let rwx = mmap_rwx(len, PROT_RWX, flags, fd, offset)?;
+
+    Ok(rwx.map(|rwx| (rwx as *const u8, rwx as *mut u8)))
+}
+
+unsafe fn mmap_rx_rw_with(
+    len: size_t,
+    mut flags: c_int,
+    fd: c_int,
+    offset: off_t,
+    mmap_rx: impl FnOnce(size_t, c_int, c_int, c_int, off_t) -> OsResult<Option<*mut c_void>>,
+) -> OsResult<Option<(*const u8, *mut u8)>> {
+    unsafe {
+        flags |= MAP_SHARED;
+
+        let Some(rx) = mmap_rx(len, PROT_RX, flags, fd, offset)? else {
+            return Ok(None);
+        };
+
+        let rw = os_err_if!(
+            mmap(ptr::null_mut::<c_void>(), len, PROT_RW, flags, fd, offset) == MAP_FAILED
+        )
+        .chain_err_with(|| os_err_if!(munmap(rx, len) == -1))?;
+
+        Ok(Some((rx as *const u8, rw as *mut u8)))
+    }
+}
+
 impl Drop for BackingFd {
     fn drop(&mut self) {
         let (Self::Resizable { fd, .. } | Self::FixedSize { fd, .. }) = self else {
@@ -468,7 +570,14 @@ impl Drop for BackingFd {
     }
 }
 
-#[cfg(any(not(unix), miri, target_os = "linux", target_os = "android"))]
+#[cfg(any(
+    not(unix),
+    miri,
+    target_os = "linux",
+    target_os = "android",
+    target_os = "freebsd",
+    target_os = "netbsd"
+))]
 fn memfd_create() -> OsResult<c_int> {
     unsafe {
         // N.B. the name used with `memfd_create` does not have to be unique.
@@ -676,6 +785,54 @@ mod tests {
                 os.shm_open = |_, _, _| -1;
             });
         });
+    }
+
+    #[cfg(all(
+        not(miri),
+        any(
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd"
+        )
+    ))]
+    #[test]
+    fn test_map_rx_rw_in() {
+        use core::num::NonZero;
+
+        use alloc::vec::Vec;
+
+        use crate::{arch::unix::map_rx_rw_in, num::nonmax::NonMax};
+
+        let mut fd_provider = BackingFdProvider::new();
+
+        let granularity = granularity();
+
+        let low_addr = NonZero::new(granularity).unwrap();
+        let high_addr = NonMax::new(0x80000000).unwrap();
+
+        let mut mapped = Vec::new();
+
+        for _ in 0..10 {
+            let (rx, rw) = unsafe {
+                map_rx_rw_in(granularity, &mut fd_provider, (low_addr, high_addr))
+                    .unwrap()
+                    .unwrap()
+            };
+
+            assert_eq!(rx.align_offset(granularity), 0);
+            assert_eq!(rw.align_offset(granularity), 0);
+
+            assert!(rx.addr() <= 0x80000000 - granularity);
+
+            mapped.push((rx, rw));
+        }
+
+        for (rx, rw) in mapped {
+            unsafe {
+                unmap_rx_rw(rx, rw, granularity).unwrap();
+            }
+        }
     }
 
     fn do_map_rx_rw(setup: impl FnOnce()) {

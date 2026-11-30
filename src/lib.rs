@@ -258,7 +258,9 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
 
         let max_addr = NonMax::new(max_addr_excl & granularity.wrapping_neg())?;
 
-        if max_addr.get() < min_addr.get() || max_addr.get() - min_addr.get() < Self::SHARD_SIZE {
+        if max_addr.get() <= min_addr.get()
+            || max_addr.get() - min_addr.get() < granularity.max(Self::SHARD_SIZE)
+        {
             return None;
         }
 

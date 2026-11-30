@@ -140,10 +140,20 @@ os_consts_impl! {
     pub const MAP_PRIVATE: c_int = 0x0002;
     pub const MAP_SHARED: c_int = 0x0001;
 
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "netbsd"
+    ))]
     pub const MFD_CLOEXEC: c_uint = 0x0001;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "freebsd",
+        target_os = "netbsd"
+    ))]
     pub const O_CLOEXEC: c_int = 0o2000000;
     pub const O_CREAT: c_int = 64;
     pub const O_EXCL: c_int = 128;

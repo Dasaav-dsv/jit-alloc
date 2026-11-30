@@ -57,6 +57,8 @@ pub trait Unsigned:
 
     fn strict_sub(self, rhs: Self) -> Self;
 
+    fn checked_mul(self, rhs: Self) -> Option<Self>;
+
     fn checked_add_signed(self, rhs: Self::Signed) -> Option<Self>;
 
     fn checked_sub_signed(self, rhs: Self::Signed) -> Option<Self>;
@@ -104,6 +106,10 @@ macro_rules! impl_unsigned {
                 #[track_caller]
                 fn strict_sub(self, rhs: Self) -> Self {
                     <$t>::strict_sub(self, rhs)
+                }
+
+                fn checked_mul(self, rhs: Self) -> Option<Self> {
+                    <$t>::checked_mul(self, rhs)
                 }
 
                 fn checked_add_signed(self, rhs: Self::Signed) -> Option<Self> {
