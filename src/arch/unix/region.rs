@@ -32,6 +32,7 @@ struct FreeRegionIter {
 
     va_min: usize,
     va_max: usize,
+    page_size: usize,
 
     #[cfg(target_os = "linux")]
     maps: Vec<u8>,
@@ -56,6 +57,7 @@ impl FreeRegionIter {
             size,
             va_min,
             va_max,
+            page_size,
             #[cfg(target_os = "linux")]
             maps: Vec::new(),
         })
@@ -79,9 +81,9 @@ impl FreeRegionIter {
             .saturating_sub(1);
 
         let next = self.regions[first..last].windows(2).find_map(|w| {
-            let start = w[0].1;
-            let end = w[1].0;
-            let region_size = w[1].0.saturating_sub(w[0].1);
+            let start = w[0].1.max(self.low_addr);
+            let end = w[1].0.min(self.high_addr);
+            let region_size = end.saturating_sub(start);
             (region_size >= self.size).then_some((start, end))
         });
 
@@ -98,9 +100,9 @@ impl Iterator for FreeRegionIter {
         }
 
         self.next_region().transpose().map(|next_region| {
-            let (low, high) = next_region?;
+            let (low, _) = next_region?;
             let ptr = ptr::without_provenance_mut(low);
-            self.low_addr = high; // low.saturating_add(self.size).min(self.va_max);
+            self.low_addr = low.saturating_add(self.page_size).min(self.va_max);
             Ok(ptr)
         })
     }

@@ -269,11 +269,11 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
             .and_then(|addr| addr.checked_next_multiple_of(granularity))
             .and_then(NonZero::new)?;
 
-        let max_addr = NonMax::new(max_addr_excl & granularity.wrapping_neg())?;
+        let max_addr = (max_addr_excl & granularity.wrapping_neg())
+            .checked_sub(granularity.max(Self::SHARD_SIZE))
+            .and_then(NonMax::new)?;
 
-        if max_addr.get() <= min_addr.get()
-            || max_addr.get() - min_addr.get() < granularity.max(Self::SHARD_SIZE)
-        {
+        if max_addr.get() < min_addr.get() {
             return None;
         }
 
@@ -1110,37 +1110,37 @@ mod tests {
 
         #[test]
         fn test_u8_16() {
-            let alloc = JitAlloc::<u8, 16>::new_in(..=0xffffffff).unwrap();
+            let alloc = JitAlloc::<u8, 16>::new_in(..=0xffff_ffff).unwrap();
             test_alloc_class(alloc, 1..=1920);
         }
 
         #[test]
         fn test_u8_128() {
-            let alloc = JitAlloc::<u8, 128>::new_in(..=0xffffffff).unwrap();
+            let alloc = JitAlloc::<u8, 128>::new_in(..=0xffff_ffff).unwrap();
             test_alloc_class(alloc, 1..=15360);
         }
 
         #[test]
         fn test_u16_1_small() {
-            let alloc = JitAlloc::<u16, 1>::new_in(..=0xffffffff).unwrap();
+            let alloc = JitAlloc::<u16, 1>::new_in(..=0xffff_ffff).unwrap();
             test_alloc_class(alloc, 1..=120);
         }
 
         #[test]
         fn test_u16_1_large() {
-            let alloc = JitAlloc::<u16, 1>::new_in(..=0xffffffff).unwrap();
+            let alloc = JitAlloc::<u16, 1>::new_in(..=0xffff_ffff).unwrap();
             test_alloc_class(alloc, 1..=32704);
         }
 
         #[test]
         fn test_u16_16_small() {
-            let alloc = JitAlloc::<u16, 16>::new_in(..=0xffffffff).unwrap();
+            let alloc = JitAlloc::<u16, 16>::new_in(..=0xffff_ffff).unwrap();
             test_alloc_class(alloc, 1..=1920);
         }
 
         #[test]
         fn test_u16_16_large() {
-            let alloc = JitAlloc::<u16, 16>::new_in(..=0xffffffff).unwrap();
+            let alloc = JitAlloc::<u16, 16>::new_in(..=0xffff_ffff).unwrap();
             test_alloc_class(alloc, 1..=523264);
         }
     }
