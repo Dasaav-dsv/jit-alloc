@@ -1082,6 +1082,56 @@ mod tests {
         test_alloc_class(JitAlloc::<u16, 16>::new(), 1..=523264);
     }
 
+    #[cfg(all(
+        not(miri),
+        any(
+            windows,
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "netbsd",
+        ),
+        target_pointer_width = "64",
+    ))]
+    mod tests_4gb {
+        use super::*;
+
+        #[test]
+        fn test_u8_16() {
+            let alloc = JitAlloc::<u8, 16>::new_in(..=0xffffffff).unwrap();
+            test_alloc_class(alloc, 1..=1920);
+        }
+
+        #[test]
+        fn test_u8_128() {
+            let alloc = JitAlloc::<u8, 128>::new_in(..=0xffffffff).unwrap();
+            test_alloc_class(alloc, 1..=15360);
+        }
+
+        #[test]
+        fn test_u16_1_small() {
+            let alloc = JitAlloc::<u16, 1>::new_in(..=0xffffffff).unwrap();
+            test_alloc_class(alloc, 1..=120);
+        }
+
+        #[test]
+        fn test_u16_1_large() {
+            let alloc = JitAlloc::<u16, 1>::new_in(..=0xffffffff).unwrap();
+            test_alloc_class(alloc, 1..=32704);
+        }
+
+        #[test]
+        fn test_u16_16_small() {
+            let alloc = JitAlloc::<u16, 16>::new_in(..=0xffffffff).unwrap();
+            test_alloc_class(alloc, 1..=1920);
+        }
+
+        #[test]
+        fn test_u16_16_large() {
+            let alloc = JitAlloc::<u16, 16>::new_in(..=0xffffffff).unwrap();
+            test_alloc_class(alloc, 1..=523264);
+        }
+    }
+
     fn test_alloc_class<S: SizeType, const ALIGN: usize>(
         mut alloc: JitAlloc<S, ALIGN>,
         size: impl SampleRange<usize> + Clone,
@@ -1111,6 +1161,11 @@ mod tests {
                     let (rx, rw) = alloc.allocate(layout).unwrap();
 
                     let rw = unsafe { slice::from_raw_parts_mut(rw, size) };
+
+                    if let Some((low, high)) = alloc.addr_bounds {
+                        assert!(rx.addr() >= low.get());
+                        assert!(rx.addr() <= high.get() - layout.size());
+                    }
 
                     allocs[i] = Some((rx, rw, layout));
                 }
