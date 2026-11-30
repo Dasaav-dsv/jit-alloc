@@ -278,10 +278,13 @@ impl BackingFdProvider {
 
         let rx_rw = match addr_bounds {
             None => unsafe { fd.mmap_rx_rw(size, flags)? },
-            #[cfg(not(miri))]
+            #[cfg(all(
+                not(miri),
+                any(target_os = "linux", target_os = "freebsd", target_os = "netbsd")
+            ))]
             Some(bounds) => unsafe { fd.mmap_rx_rw_in(size, flags, bounds)? },
-            #[cfg(miri)]
-            _ => unreachable!(),
+            #[allow(unreachable_patterns)]
+            _ => return Err(OsError::other("not supported")),
         };
 
         // Fixed size fd are mapped fully and can't be reused.
@@ -365,7 +368,10 @@ impl BackingFd {
     /// # Safety
     ///
     /// `size` must be a multiple of the value returned by [`granularity`].
-    #[cfg(not(miri))]
+    #[cfg(all(
+        not(miri),
+        any(target_os = "linux", target_os = "freebsd", target_os = "netbsd")
+    ))]
     unsafe fn mmap_rx_rw_in(
         &mut self,
         size: usize,
@@ -382,7 +388,6 @@ impl BackingFd {
             #[cfg(target_os = "netbsd")]
             let flags = flags | libc::MAP_TRYFIXED;
 
-            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
             for hint in region::free_region_iter((low_addr, high_addr), size)? {
                 let hint = hint?;
 
@@ -783,12 +788,7 @@ mod tests {
 
     #[cfg(all(
         not(miri),
-        any(
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        )
+        any(target_os = "linux", target_os = "freebsd", target_os = "netbsd")
     ))]
     #[test]
     fn test_map_rx_rw_in() {
