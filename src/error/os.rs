@@ -2,7 +2,7 @@
 
 use core::{fmt, mem, num::NonZero, slice};
 
-use alloc::{borrow::Cow, string::ToString, vec::Vec};
+use alloc::{borrow::Cow, vec::Vec};
 use thiserror::Error;
 
 pub(crate) mod err_if;
@@ -61,6 +61,13 @@ impl OsErrorInner {
             .clone_from_slice(other.as_sources());
     }
 
+    pub fn code(&self) -> Option<i32> {
+        match self {
+            Self::Single(source) => source.code.map(NonZero::get),
+            _ => None,
+        }
+    }
+
     fn as_sources(&self) -> &[OsErrorSource] {
         match self {
             Self::Single(inner) => slice::from_ref(inner),
@@ -108,25 +115,34 @@ impl fmt::Display for OsErrorInner {
 
 impl fmt::Display for OsErrorSource {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let code = match self.code {
-            Some(code) => Cow::Owned(code.to_string()),
-            None => Cow::Borrowed("?"),
-        };
+        match self.code {
+            Some(code) => {
+                #[cfg(not(debug_assertions))]
+                f.write_fmt(format_args!("{expr} (error code {code})", expr = self.expr,))?;
 
-        #[cfg(not(debug_assertions))]
-        f.write_fmt(format_args!(
-            "in {expr} (error code {code})",
-            expr = self.expr,
-        ))?;
+                #[cfg(debug_assertions)]
+                f.write_fmt(format_args!(
+                    "{expr} (error code {code}) at {}:{}:{}",
+                    self.file,
+                    self.line,
+                    self.column,
+                    expr = self.expr,
+                ))?;
+            }
+            None => {
+                #[cfg(not(debug_assertions))]
+                f.write_str(&self.expr)?;
 
-        #[cfg(debug_assertions)]
-        f.write_fmt(format_args!(
-            "in {expr} (error code {code}) at {}:{}:{}",
-            self.file,
-            self.line,
-            self.column,
-            expr = self.expr,
-        ))?;
+                #[cfg(debug_assertions)]
+                f.write_fmt(format_args!(
+                    "{expr} at {}:{}:{}",
+                    self.file,
+                    self.line,
+                    self.column,
+                    expr = self.expr,
+                ))?;
+            }
+        }
 
         Ok(())
     }

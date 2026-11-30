@@ -110,8 +110,35 @@ impl OsError {
         }
     }
 
+    #[cfg(not(debug_assertions))]
+    pub(crate) fn other(msg: &'static str) -> Self {
+        Self {
+            inner: OsErrorInner::new(None, msg),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    #[track_caller]
+    pub(crate) fn other(msg: &'static str) -> Self {
+        let caller = core::panic::Location::caller();
+        Self {
+            inner: OsErrorInner::new(
+                None,
+                format_args!("{msg}"),
+                caller.file(),
+                caller.line(),
+                caller.column(),
+            ),
+        }
+    }
+
     pub(crate) fn chain(&mut self, other: Self) {
         self.inner.chain(other.inner);
+    }
+
+    /// Returns the low level OS error code (if available).
+    pub fn code(&self) -> Option<i32> {
+        self.inner.code()
     }
 }
 
