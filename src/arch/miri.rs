@@ -19,11 +19,11 @@ pub fn granularity() -> usize {
 /// # Safety
 ///
 /// `size` must be a multiple of the value returned by [`granularity`].
-pub unsafe fn map_rx_rw(size: usize) -> OsResult<Option<(*const u8, *mut u8)>> {
+pub unsafe fn map_rx_rw(size: usize) -> OsResult<(*const u8, *mut u8)> {
     unsafe {
         let layout = Layout::from_size_align_unchecked(size, GRANULARITY);
         let ptr = alloc::alloc::alloc(layout);
-        Ok(Some((ptr, ptr)))
+        Ok((ptr, ptr))
     }
 }
 

@@ -13,7 +13,7 @@ use crate::{
         MapViewOfFile, MapViewOfFile3, MemExtendedParameterAddressRequirements, PAGE_EXECUTE_READ,
         PAGE_EXECUTE_READWRITE, PVOID, SYSTEM_INFO, UnmapViewOfFile, WCHAR,
     },
-    error::{OsResult, OsResultExt, os::err_if::os_err_if},
+    error::{OsError, OsResult, OsResultExt, os::err_if::os_err_if},
 };
 
 mod ffi;
@@ -44,7 +44,7 @@ fn system_info() -> SYSTEM_INFO {
 /// # Safety
 ///
 /// `size` must be a multiple of the value returned by [`granularity`].
-pub unsafe fn map_rx_rw(size: usize) -> OsResult<Option<(*const u8, *mut u8)>> {
+pub unsafe fn map_rx_rw(size: usize) -> OsResult<(*const u8, *mut u8)> {
     unsafe {
         let mapping = os_err_if!(
             CreateFileMappingW(
@@ -71,7 +71,7 @@ pub unsafe fn map_rx_rw(size: usize) -> OsResult<Option<(*const u8, *mut u8)>> {
                     os_err_if!(CloseHandle(mapping) == 0),
                 )?;
 
-        Ok(Some((rx as *const u8, rw as *mut u8)))
+        Ok((rx as *const u8, rw as *mut u8))
     }
 }
 
@@ -87,7 +87,7 @@ pub unsafe fn map_rx_rw(size: usize) -> OsResult<Option<(*const u8, *mut u8)>> {
 pub unsafe fn map_rx_rw_in(
     size: usize,
     (low_addr, high_addr): AddrBounds,
-) -> OsResult<Option<(*const u8, *mut u8)>> {
+) -> OsResult<(*const u8, *mut u8)> {
     unsafe {
         let module_name = b"kernelbase.dll\0".map(|c| c as WCHAR);
 
@@ -119,7 +119,7 @@ pub unsafe fn map_rx_rw_in(
         if low_addr > high_addr
             || high_addr - low_addr + 1 < system_info.dwAllocationGranularity as usize
         {
-            return Ok(None);
+            return Err(OsError::other("invalid address range"));
         }
 
         let mut addr_reqs = MEM_ADDRESS_REQUIREMENTS {
@@ -159,7 +159,7 @@ pub unsafe fn map_rx_rw_in(
                     os_err_if!(CloseHandle(mapping) == 0),
                 )?;
 
-        Ok(Some((rx as *const u8, rw as *mut u8)))
+        Ok((rx as *const u8, rw as *mut u8))
     }
 }
 
@@ -220,7 +220,7 @@ mod tests {
     fn test_map_rx_rw() {
         OsState::with(|| {
             let granularity = granularity();
-            let (rx, rw) = unsafe { map_rx_rw(granularity).unwrap().unwrap() };
+            let (rx, rw) = unsafe { map_rx_rw(granularity).unwrap() };
 
             assert_eq!(rx.align_offset(granularity), 0);
             assert_eq!(rw.align_offset(granularity), 0);
@@ -284,11 +284,7 @@ mod tests {
             let low_addr = NonZero::new(granularity).unwrap();
             let high_addr = NonMax::new(0x80000000).unwrap();
 
-            let (rx, rw) = unsafe {
-                map_rx_rw_in(granularity, (low_addr, high_addr))
-                    .unwrap()
-                    .unwrap()
-            };
+            let (rx, rw) = unsafe { map_rx_rw_in(granularity, (low_addr, high_addr)).unwrap() };
 
             assert_eq!(rx.align_offset(granularity), 0);
             assert_eq!(rw.align_offset(granularity), 0);

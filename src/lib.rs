@@ -533,14 +533,11 @@ impl<S: SizeType, const ALIGN: usize> JitAlloc<S, ALIGN> {
 
     fn map_rx_rw(&mut self, size: usize) -> Result<(*const u8, *mut u8), AllocateError> {
         let (rx_ptr, rw_ptr) = match self.addr_bounds {
-            None => self.source.map_rx_rw(size)?.ok_or(AllocateError::Other)?,
+            None => self.source.map_rx_rw(size)?,
             #[cfg(miri)]
             _ => unreachable!(),
             #[cfg(not(miri))]
-            Some(bounds) => self
-                .source
-                .map_rx_rw_in(size, bounds)?
-                .ok_or(AllocateError::Capacity)?,
+            Some(bounds) => self.source.map_rx_rw_in(size, bounds)?,
         };
 
         unsafe {

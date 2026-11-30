@@ -50,7 +50,7 @@ impl MemmapSource {
         })
     }
 
-    pub fn map_rx_rw(&mut self, size: usize) -> OsResult<Option<(*const u8, *mut u8)>> {
+    pub fn map_rx_rw(&mut self, size: usize) -> OsResult<(*const u8, *mut u8)> {
         assert!(size.is_multiple_of(self.granularity()));
         #[cfg(all(unix, not(miri)))]
         unsafe {
@@ -67,7 +67,7 @@ impl MemmapSource {
         &mut self,
         size: usize,
         addr_bounds: crate::AddrBounds,
-    ) -> OsResult<Option<(*const u8, *mut u8)>> {
+    ) -> OsResult<(*const u8, *mut u8)> {
         let granularity = self.granularity();
 
         assert!(size.is_multiple_of(granularity));

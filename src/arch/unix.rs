@@ -26,7 +26,7 @@ use crate::{
             shm_unlink, size_t, syscall, sysconf, tmpfile, unlink,
         },
     },
-    error::{OsResult, OsResultExt, os::err_if::os_err_if},
+    error::{OsError, OsResult, OsResultExt, os::err_if::os_err_if},
 };
 
 mod errno;
@@ -62,7 +62,7 @@ pub fn granularity() -> usize {
 pub unsafe fn map_rx_rw(
     size: usize,
     fd_provider: &mut BackingFdProvider,
-) -> OsResult<Option<(*const u8, *mut u8)>> {
+) -> OsResult<(*const u8, *mut u8)> {
     unsafe { fd_provider.mmap_rx_rw_in(size, 0, None) }
 }
 
@@ -75,12 +75,12 @@ pub unsafe fn map_rx_rw(
 /// # Safety
 ///
 /// `size` must be a multiple of the value returned by [`granularity`].
-#[cfg(not(miri))]
+#[cfg(all(unix, not(miri)))]
 pub unsafe fn map_rx_rw_in(
     size: usize,
     fd_provider: &mut BackingFdProvider,
     addr_bounds: AddrBounds,
-) -> OsResult<Option<(*const u8, *mut u8)>> {
+) -> OsResult<(*const u8, *mut u8)> {
     unsafe { fd_provider.mmap_rx_rw_in(size, 0, Some(addr_bounds)) }
 }
 
@@ -264,7 +264,7 @@ impl BackingFdProvider {
         size: usize,
         flags: c_int,
         addr_bounds: Option<AddrBounds>,
-    ) -> OsResult<Option<(*const u8, *mut u8)>> {
+    ) -> OsResult<(*const u8, *mut u8)> {
         if self.last_fd.is_none() {
             // This is first time initialization or the last fd was discarded.
             // Need a new backing fd.
@@ -273,7 +273,7 @@ impl BackingFdProvider {
 
         // Take the fd so it is discarded on fail (or if it's fixed size).
         let Some(mut fd) = self.last_fd.take() else {
-            return Ok(None);
+            return Err(OsError::other("no fd for mapping"));
         };
 
         let rx_rw = match addr_bounds {
@@ -333,18 +333,13 @@ impl BackingFd {
     /// # Safety
     ///
     /// `size` must be a multiple of the value returned by [`granularity`].
-    unsafe fn mmap_rx_rw(
-        &mut self,
-        size: usize,
-        flags: c_int,
-    ) -> OsResult<Option<(*const u8, *mut u8)>> {
+    unsafe fn mmap_rx_rw(&mut self, size: usize, flags: c_int) -> OsResult<(*const u8, *mut u8)> {
         let mmap = |len, prot, flags, fd, offset| unsafe {
             os_err_if!(mmap(ptr::null_mut::<c_void>(), len, prot, flags, fd, offset) == MAP_FAILED)
-                .map(Some)
         };
 
         let Ok(len) = size.try_into() else {
-            return Ok(None);
+            return Err(OsError::other("size too big"));
         };
 
         let Some((fd, offset)) = self.grow_fd_for_map(len)? else {
@@ -376,7 +371,7 @@ impl BackingFd {
         size: usize,
         flags: c_int,
         (low_addr, high_addr): AddrBounds,
-    ) -> OsResult<Option<(*const u8, *mut u8)>> {
+    ) -> OsResult<(*const u8, *mut u8)> {
         let mmap_in = |len, prot, flags, fd, offset| unsafe {
             #[cfg(target_os = "linux")]
             let flags = flags | libc::MAP_FIXED_NOREPLACE;
@@ -395,7 +390,7 @@ impl BackingFd {
                         let addr = ptr.addr();
 
                         if addr >= low_addr.get() && addr < high_addr.get() - size {
-                            return Ok(Some(ptr));
+                            return Ok(ptr);
                         }
 
                         ptr
@@ -410,11 +405,11 @@ impl BackingFd {
                 os_err_if!(munmap(ptr, len) == -1)?;
             }
 
-            Ok(None)
+            Err(OsError::other("address range not available"))
         };
 
         let Ok(len) = size.try_into() else {
-            return Ok(None);
+            return Err(OsError::other("size too big"));
         };
 
         let Some((fd, offset)) = self.grow_fd_for_map(len)? else {
@@ -512,8 +507,8 @@ unsafe fn mmap_rwx_with(
     mut flags: c_int,
     fd: c_int,
     offset: off_t,
-    mmap_rwx: impl FnOnce(size_t, c_int, c_int, c_int, off_t) -> OsResult<Option<*mut c_void>>,
-) -> OsResult<Option<(*const u8, *mut u8)>> {
+    mmap_rwx: impl FnOnce(size_t, c_int, c_int, c_int, off_t) -> OsResult<*mut c_void>,
+) -> OsResult<(*const u8, *mut u8)> {
     flags |= MAP_PRIVATE;
 
     if fd == -1 {
@@ -527,7 +522,7 @@ unsafe fn mmap_rwx_with(
 
     let rwx = mmap_rwx(len, PROT_RWX, flags, fd, offset)?;
 
-    Ok(rwx.map(|rwx| (rwx as *const u8, rwx as *mut u8)))
+    Ok((rwx as *const u8, rwx as *mut u8))
 }
 
 unsafe fn mmap_rx_rw_with(
@@ -535,21 +530,19 @@ unsafe fn mmap_rx_rw_with(
     mut flags: c_int,
     fd: c_int,
     offset: off_t,
-    mmap_rx: impl FnOnce(size_t, c_int, c_int, c_int, off_t) -> OsResult<Option<*mut c_void>>,
-) -> OsResult<Option<(*const u8, *mut u8)>> {
+    mmap_rx: impl FnOnce(size_t, c_int, c_int, c_int, off_t) -> OsResult<*mut c_void>,
+) -> OsResult<(*const u8, *mut u8)> {
     unsafe {
         flags |= MAP_SHARED;
 
-        let Some(rx) = mmap_rx(len, PROT_RX, flags, fd, offset)? else {
-            return Ok(None);
-        };
+        let rx = mmap_rx(len, PROT_RX, flags, fd, offset)?;
 
         let rw = os_err_if!(
             mmap(ptr::null_mut::<c_void>(), len, PROT_RW, flags, fd, offset) == MAP_FAILED
         )
         .chain_err_with(|| os_err_if!(munmap(rx, len) == -1))?;
 
-        Ok(Some((rx as *const u8, rw as *mut u8)))
+        Ok((rx as *const u8, rw as *mut u8))
     }
 }
 
@@ -815,9 +808,7 @@ mod tests {
 
         for _ in 0..10 {
             let (rx, rw) = unsafe {
-                map_rx_rw_in(granularity, &mut fd_provider, (low_addr, high_addr))
-                    .unwrap()
-                    .unwrap()
+                map_rx_rw_in(granularity, &mut fd_provider, (low_addr, high_addr)).unwrap()
             };
 
             assert_eq!(rx.align_offset(granularity), 0);
@@ -842,7 +833,7 @@ mod tests {
             let mut fd_provider = BackingFdProvider::new();
 
             let granularity = granularity();
-            let (rx, rw) = unsafe { map_rx_rw(granularity, &mut fd_provider).unwrap().unwrap() };
+            let (rx, rw) = unsafe { map_rx_rw(granularity, &mut fd_provider).unwrap() };
 
             assert_eq!(rx.align_offset(granularity), 0);
             assert_eq!(rw.align_offset(granularity), 0);
