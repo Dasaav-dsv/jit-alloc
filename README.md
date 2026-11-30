@@ -6,6 +6,7 @@ Executable memory allocator that operates on a [Write-XOR-Executable](https://en
 
 - `no_std` support.
 - Separation of metadata from executable pages.
+- Virtual address range aware allocation (e.g. lowest 2GB, 4GB, +/-2GB from an in-memory image...)
 - Deallocation error hardening (double free, invalid pointer, invalid layout etc.)
 - Multiple executable memory mapping allocation strategies on Unix-based arches.
 - Configurable allocation granularity and minimum allocation alignment.
@@ -18,7 +19,7 @@ use core::alloc::Layout;
 
 use jit_alloc::JitAlloc;
 
-let mut alloc = JitAlloc::<u16, 1>::new();
+let mut alloc = JitAlloc::<u8, 16>::new();
 
 let layout = Layout::new::<[u8; 128]>();
 let (rx, rw) = alloc.allocate(layout).unwrap();
@@ -27,6 +28,25 @@ unsafe {
     alloc.deallocate(rx, layout).unwrap();
 }
 ```
+
+```rust
+use core::alloc::Layout;
+
+use jit_alloc::JitAlloc;
+
+// Will only return allocations that fit fully in the [0, 2GB) range.
+let mut alloc = JitAlloc::<u16, 1>::new_in(..0x8000_0000).unwrap();
+
+let layout = Layout::new::<[u8; 128]>();
+let (rx, rw) = alloc.allocate(layout).unwrap();
+
+assert!(rx.addr() + layout.size() <= 0x8000_0000, "must fit entirely below 2GB");
+
+unsafe {
+    alloc.deallocate(rx, layout).unwrap();
+}
+```
+
 ## License
 
 Licensed under either of
