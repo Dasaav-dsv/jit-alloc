@@ -6,7 +6,7 @@
 use core::{ffi::c_void, mem, ptr};
 
 use alloc::vec::Vec;
-use libc::{_SC_PAGESIZE, RLIM_INFINITY, RLIMIT_AS, getrlimit, sysconf};
+use libc::{_SC_PAGESIZE, RLIM_INFINITY, RLIMIT_AS, getrlimit, rlim_t, sysconf};
 
 use crate::{
     AddrBounds,
@@ -136,9 +136,8 @@ fn va_limits() -> OsResult<(usize, usize)> {
     };
 
     if rlimit_as != RLIM_INFINITY {
-        // Assume `VA_MAX <= u64::MAX` and round down to the page size.
-        let rlimit_as_aligned = rlimit_as & (page_size as u64).wrapping_neg();
-        high_addr = rlimit_as_aligned.min(high_addr as u64) as usize;
+        let rlimit_as_aligned = rlimit_as & (page_size as rlim_t).wrapping_neg();
+        high_addr = rlimit_as_aligned.min(high_addr as rlim_t) as usize;
     }
 
     if high_addr > low_addr {
