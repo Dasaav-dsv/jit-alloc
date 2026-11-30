@@ -379,9 +379,10 @@ impl BackingFd {
             #[cfg(target_os = "freebsd")]
             let flags = flags | libc::MAP_FIXED | libc::MAP_EXCL;
 
-            #[cfg(any(target_os = "netbsd", target_os = "openbsd"))]
+            #[cfg(target_os = "netbsd")]
             let flags = flags | libc::MAP_TRYFIXED;
 
+            #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "netbsd"))]
             for hint in region::free_region_iter((low_addr, high_addr), size)? {
                 let hint = hint?;
 
